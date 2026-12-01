@@ -163,10 +163,20 @@ for f in lines["features"]:
     lab = label_by_id[f["id"]]
     ra_dec = lambda p: [round(p[0] % 360, 3), round(p[1], 3)]       # d3-celestial stores RA as -180..180
     constellations.append({
-        "abbr": f["id"], "name": lab["properties"]["en"].replace("\u2005", " "),
+        "abbr": f["id"], "name": lab["properties"]["name"],                 # official name, e.g. "Ursa Major"
+        "en": lab["properties"]["en"].replace("\u2005", " "),               # English meaning, e.g. "Great Bear"
         "label": ra_dec(lab["geometry"]["coordinates"]),
         "lines": [[ra_dec(p) for p in seg] for seg in f["geometry"]["coordinates"]],
     })
+# Fix a few English meanings in d3-celestial: Ursa Major/Minor are the Great/Little Bear (the Dippers are only
+# patterns inside them), Serpens comes in two halves (the head, Caput, is the western one), and two were untranslated.
+FIX_EN = {"Ursa Major": "Great Bear", "Ursa Minor": "Little Bear", "Hydrus": "Water Snake", "Mensa": "Table Mountain"}
+for c in constellations:
+    c["en"] = FIX_EN.get(c["name"], c["en"])
+    if c["name"].startswith("Serpens"):
+        ras = [p[0] for seg in c["lines"] for p in seg]               # right ascension of its stars, degrees
+        head = sum(ras) / len(ras) < 255
+        c["name"], c["en"] = ("Serpens Caput", "Serpent's Head") if head else ("Serpens Cauda", "Serpent's Tail")
 print(f"{len(constellations)} constellations")
 
 # ---------------------------------------------------------------- 5. write the app's data files

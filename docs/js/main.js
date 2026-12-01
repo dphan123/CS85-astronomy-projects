@@ -3,10 +3,12 @@
 // so the phone's back button and bookmarks work.
 import { showLearn } from "./learn.js";
 import { showSky } from "./sky.js";
+import { showFind } from "./find.js";
+import { showSettings } from "./settings.js";
 
 const TABS = ["sky", "find", "learn", "settings"];
 const started = new Set();
-const starters = { sky: showSky, learn: showLearn };   // find and settings arrive in step 4
+const starters = { sky: showSky, find: showFind, learn: showLearn, settings: showSettings };
 
 function openTab() {
   const name = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "sky";

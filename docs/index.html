@@ -15,20 +15,17 @@
 <!--
   Sky Pointer: point your phone at the sky to see which stars, planets and galaxies are there.
   The app has four tabs; each one has its own file in js/:
-    Sky      js/sky.js       the camera viewfinder (step 3)
-    Find     js/find.js      search for an object and get an arrow to it (step 4)
+    Sky      js/sky.js       the camera viewfinder (js/sky-math.js does the astronomy)
+    Find     js/find.js      search for an object and get an arrow to it (js/target.js)
     Learn    js/learn.js     glossary and charts
-    Settings js/settings.js  brightness, distance and object filters (step 4)
+    Settings js/settings.js  brightness, distance and object filters (saved by js/prefs.js)
   js/catalog.js loads the data files in catalog/, which prototypes/sky_build_data.py writes.
 -->
 <main>
   <section id="tab-sky" class="tab" hidden></section>
 
   <section id="tab-find" class="tab" hidden>
-    <div class="placeholder">
-      <h1>Find</h1>
-      <p>Search for a planet, star or galaxy and get an arrow to it. Coming in step 4.</p>
-    </div>
+    <div class="page" id="find"></div>
   </section>
 
   <section id="tab-learn" class="tab" hidden>
@@ -36,10 +33,7 @@
   </section>
 
   <section id="tab-settings" class="tab" hidden>
-    <div class="placeholder">
-      <h1>Settings</h1>
-      <p>Brightness and distance filters. Coming in step 4.</p>
-    </div>
+    <div class="page" id="settings"></div>
   </section>
 </main>
 
@@ -50,6 +44,13 @@
   <a href="#settings" data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></a>
 </nav>
 
+<!-- Where the browser finds the three.js 3D library (a fixed version, so it can't change under us). -->
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

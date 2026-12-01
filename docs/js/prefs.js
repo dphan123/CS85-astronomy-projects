@@ -2,6 +2,7 @@
 // The Settings tab (step 4) will change them; the Sky tab reads them and redraws when they change.
 const DEFAULTS = {
   magLimit: 5,            // faintest star shown (apparent magnitude); 5 is about the limit in the suburbs
+  maxDistLy: 0,           // only show stars and galaxies closer than this many light-years (0 = no limit)
   constellations: true,   // constellation lines and names
   deepSky: true,          // galaxies, nebulae and clusters (Messier objects)
   planets: true,          // planets, the Moon and the Sun

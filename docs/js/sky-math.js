@@ -5,7 +5,7 @@
 // Star catalogues give positions as right ascension and declination, which are fixed on the sky. As the Earth
 // turns, those positions move across *your* sky, so every second we work out the rotation from catalogue
 // coordinates to your local east/north/up, using Astronomy Engine (MIT licence, by Don Cross).
-import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js";
+import * as THREE from "three";
 import * as Astronomy from "https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/esm/astronomy.js";
 
 const DEG = Math.PI / 180;
@@ -38,8 +38,9 @@ export function solarSystem(date, lat, lon) {
   const time = Astronomy.MakeTime(date);
   return SOLAR_SYSTEM.map(name => {
     const eq = Astronomy.Equator(name, time, observer, false, true);       // J2000 coordinates, seen from your spot
-    const mag = Astronomy.Illumination(name, time).mag;
-    return { name, vec: raDecToVector(eq.ra * 15, eq.dec), mag, distAU: eq.dist };
+    const ill = Astronomy.Illumination(name, time);
+    // phase: how much of the disc is lit (1 = full), used to draw the Moon's shape
+    return { name, vec: raDecToVector(eq.ra * 15, eq.dec), mag: ill.mag, phase: ill.phase_fraction, distAU: eq.dist };
   });
 }
 

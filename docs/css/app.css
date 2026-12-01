@@ -123,6 +123,7 @@ main { height: 100%; }
 .sky-label.const { color: rgba(150, 175, 225, 0.75); font: 600 10.5px/1 var(--font-body); letter-spacing: .12em; margin: 0; translate: -50% -50%; }
 .sky-label.cardinal { color: #7fe0b0; font: 700 15px/1 var(--font-display); margin: 0; translate: -50% -130%; }
 .sky-label.below { opacity: 0.55; }
+.sky-label.flip { translate: calc(-100% - 18px) 0; }
 .reticle { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 1.5px solid rgba(127, 212, 255, 0.55); border-radius: 50%; pointer-events: none; }
 .sky-status {
   position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: 50%; translate: -50% 0; max-width: calc(100% - 32px);
@@ -158,3 +159,65 @@ main { height: 100%; }
 .start-box .small { font-size: 12.5px; }
 button.primary { font: 600 17px/1 var(--font-body); background: var(--accent); color: #04121c; border: 0; border-radius: 999px; padding: 15px 20px; cursor: pointer; }
 button.link { font: 500 14px/1 var(--font-body); background: none; border: 0; color: var(--accent); padding: 8px; cursor: pointer; }
+
+/* ---------- finding a target in the Sky tab ---------- */
+.target-ring { position: absolute; left: 0; top: 0; width: 54px; height: 54px; margin: -27px 0 0 -27px; pointer-events: none; }
+/* The pulse is on an inner layer: scaling the ring itself would also stretch its position on screen. */
+.target-ring::before {
+  content: ""; position: absolute; inset: 0; border: 2px solid var(--sun); border-radius: 50%;
+  box-shadow: 0 0 14px rgba(255, 201, 77, .6); animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse { 50% { scale: 1.25; opacity: .6; } }
+.target-arrow { position: absolute; left: 0; top: 0; width: 56px; height: 56px; margin: -28px 0 0 -28px; pointer-events: none;
+  filter: drop-shadow(0 0 8px rgba(255, 201, 77, .8)); }
+.target-arrow svg { width: 100%; height: 100%; fill: none; stroke: var(--sun); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.target-bar {
+  position: absolute; left: 12px; right: 12px; top: calc(10px + env(safe-area-inset-top, 0px)); max-width: 460px; margin: 0 auto;
+  display: flex; gap: 10px; align-items: center; background: rgba(15, 22, 38, 0.94); border: 1px solid #8a6a2a;
+  border-radius: 14px; padding: 10px 10px 10px 14px; z-index: 5;
+}
+.target-bar > div { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.target-bar b { font: 600 15px/1.2 var(--font-display); color: var(--sun); }
+.target-bar span { font-size: 13.5px; }
+.target-bar button { background: transparent; border: 1px solid var(--line); color: var(--ink); border-radius: 999px; width: 34px; height: 34px; font-size: 18px; flex: none; }
+.target-bar:not([hidden]) ~ .sky-status { top: calc(80px + env(safe-area-inset-top, 0px)); }
+.sky-status { z-index: 4; }
+
+/* ---------- Find tab ---------- */
+.search-box { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; }
+.search-box svg { width: 20px; height: 20px; fill: none; stroke: var(--ink-soft); stroke-width: 1.8; flex: none; }
+.search-box input { flex: 1; min-width: 0; background: transparent; border: 0; color: var(--ink); font: 16px var(--font-body); padding: 13px 0; outline: none; }
+.find-list { display: grid; gap: 18px; }
+.find-group h2, .find-group summary { font: 600 16px/1.3 var(--font-display); margin: 0 0 6px; cursor: pointer; }
+.find-group summary { padding: 6px 0; }
+.find-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.find-group li button {
+  width: 100%; display: flex; gap: 12px; align-items: center; justify-content: space-between; text-align: left;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; color: var(--ink); font: inherit; cursor: pointer;
+}
+.find-group li button:active { border-color: var(--accent); }
+.find-group .text { display: grid; gap: 1px; min-width: 0; }
+.find-group .name { font-weight: 600; }
+.find-group .sub { font-size: 12.5px; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find-group .pos { font-size: 12.5px; white-space: nowrap; flex: none; }
+.find-group .pos.up { color: #7fe0b0; }
+.find-group .pos.down { color: var(--ink-soft); }
+
+/* ---------- Settings tab ---------- */
+.setting { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: grid; gap: 8px; }
+.setting-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.setting-head label { font-weight: 600; }
+.setting output { font: 500 13px var(--font-data); color: var(--accent); }
+.setting .note { margin: 0; }
+input[type="range"] { width: 100%; accent-color: var(--accent); height: 28px; }
+.toggles { gap: 0; padding: 4px 14px; }
+.toggle { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; cursor: pointer; }
+.toggle + .toggle { border-top: 1px solid var(--line); }
+.toggle input { position: absolute; opacity: 0; pointer-events: none; }
+.toggle i { width: 46px; height: 28px; border-radius: 999px; background: #2a3449; position: relative; flex: none; transition: background .2s; }
+.toggle i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #e6ebf5; transition: translate .2s; }
+.toggle input:checked + i { background: var(--accent); }
+.toggle input:checked + i::after { translate: 18px 0; }
+.toggle input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.secondary { font: 500 15px var(--font-body); background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 12px; cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { .target-ring::before { animation: none; } }

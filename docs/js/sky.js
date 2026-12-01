@@ -5,29 +5,33 @@
 //      (sky-math.js does the astronomy).
 //   2. The phone's compass and tilt sensors tell us which way the camera is pointing.
 //   3. three.js draws everything as if the camera were looking at the real sky, on top of the camera picture.
-//   4. Tap something to see what it is.
+//   4. Tap something to see what it is. If you picked a target in the Find tab, an arrow shows where to point.
 // If the phone has no motion sensors (or you say no), you can drag the sky with your finger instead.
 import { THREE, raDecToVector, catalogToLocal, solarSystem, nextRise, altAz, compassWord, phoneQuaternion } from "./sky-math.js";
+import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
+import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { loadCatalog, distanceLy, starName, prettyId, tintRGB, fmt, fmtLy } from "./catalog.js";
 import { prefs, onPrefChange } from "./prefs.js";
+import { getTarget, setTarget, onTarget } from "./target.js";
 
 const DEFAULT_PLACE = { lat: 42.3770, lon: -71.1167, label: "Cambridge, MA" };   // used if location is not shared
 const R = 100;                       // everything is drawn on a big sphere of this radius around you
 const DEG = Math.PI / 180;
 
-let el;                              // page elements
+let el;                              // finds a page element by id
 let renderer, scene, camera, skyGroup, localGroup;
-let stars, starMat, planetPts, planetMat, sunMoon, messierPts, constLines, ground, horizonLine;
+let stars, starMat, planetPts, planetMat, sunSprite, moonSprite, messierPts, messierMat, constLines, lineMats = [];
 let cat, solar = [];
-const place = { ...DEFAULT_PLACE, source: "default" };
+export const place = { ...DEFAULT_PLACE, source: "default" };
 let declination = 0;                 // degrees: how far magnetic north is from true north here
 let mode = "start";                  // "start" | "sensor" | "drag"
-let lastSensorTime = 0;
+let lastSensorTime = 0, lastAbsoluteTime = -1e9;
 let iosHeadingOffset = null;         // iPhone: turns Safari's relative alpha into a compass bearing
 const targetQ = new THREE.Quaternion(), smoothQ = new THREE.Quaternion();
 const drag = { az: 180, alt: 30 };   // drag mode: where you are looking (start facing south, 30° up)
-let selected = null;                 // what the card is showing
 let running = false;
+loadCatalog().then(c => { cat = c; }).catch(() => {});   // load early, so the Find tab can use positions too
 
 // ======================================================================================================== start
 export async function showSky() {
@@ -38,7 +42,13 @@ export async function showSky() {
       <canvas id="sky-canvas" aria-label="The sky in the direction your phone is pointing"></canvas>
       <div id="sky-labels" class="sky-labels"></div>
       <div class="reticle" aria-hidden="true"></div>
-      <div class="sky-status" id="sky-status"></div>
+      <div class="target-ring" id="target-ring" hidden></div>
+      <div class="target-arrow" id="target-arrow" hidden aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M6 20h22M20 9l12 11-12 11"/></svg></div>
+      <div class="sky-status" id="sky-status" hidden></div>
+      <div class="target-bar" id="target-bar" hidden>
+        <div><b id="target-name"></b><span id="target-help"></span></div>
+        <button id="target-clear" aria-label="Stop finding">×</button>
+      </div>
       <div class="sky-pointing" id="sky-pointing"></div>
       <section class="sky-card" id="sky-card" hidden aria-live="polite">
         <header><span class="dot" id="card-dot"></span><div><h2 id="card-title"></h2><div class="sub" id="card-sub"></div></div>
@@ -65,14 +75,17 @@ export async function showSky() {
   el("sky-go").addEventListener("click", startWithSensors);
   el("sky-drag").addEventListener("click", () => begin("drag"));
   el("card-close").addEventListener("click", closeCard);
+  el("target-clear").addEventListener("click", () => setTarget(null));
   addEventListener("hashchange", () => (location.hash === "#sky" || location.hash === "" ? resume() : pause()));
   onPrefChange(applyPrefs);
+  onTarget(showTargetBar);
 
   try { cat = await loadCatalog(); }
   catch (err) { status(`Could not load the star data (${err.message}).`, "warn"); return; }
   buildCatalogObjects();
   applyPrefs();
   updateSkyRotation();
+  showTargetBar(getTarget());
   running = true; requestAnimationFrame(frame);
 }
 
@@ -108,7 +121,7 @@ function begin(newMode, message) {
 function findLocation() {
   if (!navigator.geolocation) { useDefaultPlace("Location is not available"); return; }
   navigator.geolocation.getCurrentPosition(pos => {
-    place.lat = pos.coords.latitude; place.lon = pos.coords.longitude; place.source = "gps";
+    place.lat = pos.coords.latitude; place.lon = pos.coords.longitude; place.source = "gps"; place.label = "your location";
     status(`Location found (${fmt(Math.abs(place.lat), 1)}°${place.lat >= 0 ? "N" : "S"}, ${fmt(Math.abs(place.lon), 1)}°${place.lon >= 0 ? "E" : "W"}).`, "ok", 3500);
     setDeclination(); updateSkyRotation(); updateSolarSystem();
   }, () => useDefaultPlace("Location was not shared"), { enableHighAccuracy: false, timeout: 12000, maximumAge: 600000 });
@@ -125,6 +138,7 @@ async function setDeclination() {
     declination = geomagnetism.model(new Date()).point([place.lat, place.lon]).decl;
   } catch { declination = 0; status("Could not load the compass correction; directions may be off by a few degrees.", "warn", 6000); }
 }
+export const compassCorrection = () => declination;
 
 // ======================================================================================================== camera
 async function startCamera() {
@@ -141,7 +155,7 @@ async function startCamera() {
 function stopCamera() {
   const video = el("sky-video");
   if (video.srcObject) { video.srcObject.getTracks().forEach(t => t.stop()); video.srcObject = null; }
-  video.hidden = true; renderer.setClearColor(0x05070d, 1); fitFieldOfView();
+  video.hidden = true; renderer.setClearColor(0x03050b, 1); fitFieldOfView();
 }
 // Make the drawn sky match the camera picture. Phone main cameras see about 67° along the long side of the
 // picture; the picture is stretched to fill the screen, so we work out how much of it is visible.
@@ -178,10 +192,9 @@ function onOrientation(e, absolute) {
   if (!lastSensorTime) smoothQ.copy(targetQ);
   lastSensorTime = performance.now();
 }
-let lastAbsoluteTime = -1e9;
 function blendAngles(a, b, k) { const d = ((b - a + 540) % 360) - 180; return a + d * k; }
 
-// Drag mode: move your finger to look around.
+// Drag mode: move your finger to look around. In both modes a short tap identifies what is under your finger.
 function setupDrag() {
   const c = el("sky-canvas");
   let start = null;
@@ -205,7 +218,7 @@ function setupScene() {
   const canvas = el("sky-canvas");
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setClearColor(0x05070d, 1);
+  renderer.setClearColor(0x03050b, 1);
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
   camera.up.set(0, 0, 1);                                        // "up" is straight up (z)
@@ -213,106 +226,178 @@ function setupScene() {
   localGroup = new THREE.Group();                                 // fixed to the ground: horizon, compass points
   scene.add(skyGroup, localGroup);
 
-  // The ground: a dark half-sphere below the horizon, so you can tell what is below your feet.
-  const half = new THREE.SphereGeometry(R * 0.98, 48, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-  ground = new THREE.Mesh(half, new THREE.MeshBasicMaterial({ color: 0x2a1d10, transparent: true, opacity: 0.5, side: THREE.BackSide, depthWrite: false }));
-  ground.rotation.x = Math.PI / 2;                               // the sphere's poles are on y; ours are on z
-  ground.renderOrder = 5;
-  const pts = []; for (let a = 0; a <= 180; a++) pts.push(new THREE.Vector3(Math.cos(a / 90 * Math.PI) * R * 0.97, Math.sin(a / 90 * Math.PI) * R * 0.97, 0));
-  horizonLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x7fe0b0, transparent: true, opacity: 0.8 }));
-  localGroup.add(ground, horizonLine);
+  // The ground below the horizon (darker further down) and a soft glow of "sky" just above the horizon.
+  const sphere = new THREE.SphereGeometry(R * 0.98, 64, 32);
+  sphere.rotateX(Math.PI / 2);                                   // the sphere's poles are on y; ours are on z
+  const groundMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, depthTest: false, side: THREE.BackSide,
+    vertexShader: `varying float vUp; void main(){ vUp = normalize(position).z; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vUp;
+      void main() {
+        if (vUp < 0.0) {                                  // below the horizon: the ground
+          float d = clamp(-vUp * 3.0, 0.0, 1.0);
+          gl_FragColor = vec4(mix(vec3(0.16, 0.11, 0.06), vec3(0.05, 0.035, 0.02), d), 0.5 + 0.2 * d);
+        } else {                                          // just above it: a faint glow of air
+          float a = exp(-vUp * 14.0) * 0.22;
+          gl_FragColor = vec4(0.35, 0.55, 0.75, a);
+        }
+      }`,
+  });
+  const ground = new THREE.Mesh(sphere, groundMat); ground.renderOrder = 6;
+  localGroup.add(ground);
 
-  addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight, false); fitFieldOfView(); });
+  // The horizon line itself, and faint altitude circles at 30° and 60° to help judge height.
+  const ring = (alt, radius) => { const p = []; for (let a = 0; a < 360; a += 2) for (const b of [a, a + 2])
+    p.push(Math.cos(alt * DEG) * Math.sin(b * DEG) * radius, Math.cos(alt * DEG) * Math.cos(b * DEG) * radius, Math.sin(alt * DEG) * radius); return p; };
+  localGroup.add(fatLines(ring(0, R * 0.97), 0x7fe0b0, 2.4, 0.9, 7));
+  localGroup.add(fatLines([...ring(30, R * 0.97), ...ring(60, R * 0.97)], 0x7fe0b0, 1, 0.12, 1));
+
+  addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight, false); fitFieldOfView(); updateLineResolution(); });
   renderer.setSize(innerWidth, innerHeight, false); fitFieldOfView();
   setupDrag();
 }
 
-// Soft round dots for stars and planets. Size and brightness follow the magnitude; fainter than the limit is hidden.
-const DOT_VERTEX = `
-  attribute float mag; attribute vec3 tint;
-  uniform float uMagLimit; uniform float uPx; uniform float uScale; uniform float uMinSize;
-  varying vec3 vTint; varying float vAlpha;
+// Smooth, anti-aliased lines of a chosen thickness in pixels (plain WebGL lines are only 1 pixel and jagged).
+function fatLines(positions, colour, widthPx, opacity, order) {
+  const g = new LineSegmentsGeometry(); g.setPositions(positions);
+  const m = new LineMaterial({ color: colour, linewidth: widthPx, transparent: true, opacity, depthTest: false, depthWrite: false });
+  m.resolution.set(innerWidth, innerHeight); lineMats.push(m);
+  const l = new LineSegments2(g, m); l.renderOrder = order; l.frustumCulled = false;
+  return l;
+}
+function updateLineResolution() { for (const m of lineMats) m.resolution.set(innerWidth, innerHeight); }
+
+// Stars and planets: a bright core with a soft glow around it, larger for brighter objects.
+// The very brightest also get faint light spikes, like stars in photos. Fainter than the limit, or farther than
+// the distance limit, is not drawn.
+const GLOW_VERTEX = `
+  attribute float mag; attribute vec3 tint; attribute float dist;
+  uniform float uMagLimit; uniform float uMaxDist; uniform float uPx; uniform float uScale; uniform float uMinCore;
+  varying vec3 vTint; varying float vCore; varying float vGlow; varying float vSpike;
   void main() {
-    if (mag > uMagLimit) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
+    bool tooFar = uMaxDist > 0.0 && (dist < 0.0 || dist > uMaxDist);
+    if (mag > uMagLimit || tooFar) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = max(clamp(7.5 - 1.05 * mag, 1.8, 14.0) * uScale, uMinSize) * uPx;
-    vTint = tint; vAlpha = clamp(1.15 - 0.08 * mag, 0.5, 1.0);
+    float core = max(clamp(4.6 - 0.62 * mag, 1.3, 9.0) * uScale, uMinCore);   // core size in pixels
+    float sprite = core * (mag < 1.0 ? 9.0 : mag < 3.0 ? 6.5 : 3.6);           // room for the glow around it
+    gl_PointSize = sprite * uPx;
+    vTint = tint; vCore = core / sprite;
+    vGlow = clamp(1.25 - 0.14 * mag, 0.25, 1.2);
+    vSpike = clamp(1.2 - 0.6 * mag, 0.0, 0.8);
   }`;
-const DOT_FRAGMENT = `
-  varying vec3 vTint; varying float vAlpha;
+const GLOW_FRAGMENT = `
+  varying vec3 vTint; varying float vCore; varying float vGlow; varying float vSpike;
   void main() {
-    float r = length(gl_PointCoord - 0.5); if (r > 0.5) discard;
-    float core = smoothstep(0.5, 0.0, r);
-    gl_FragColor = vec4(vTint * (0.6 + 0.6 * core), vAlpha * min(1.0, core * 1.6));
+    vec2 d = gl_PointCoord - 0.5;
+    float r = length(d) * 2.0;                       // 0 in the middle, 1 at the edge of the sprite
+    if (r > 1.0) discard;
+    float core = exp(-pow(r / vCore, 2.0) * 1.6);
+    float glow = vGlow * exp(-r / (vCore * 2.4)) * (1.0 - r);
+    float spike = vSpike * (exp(-abs(d.x) * 90.0) + exp(-abs(d.y) * 90.0)) * (1.0 - r) * 0.5;
+    float light = core + glow + spike;
+    vec3 colour = mix(vTint, vec3(1.0), core * 0.55); // cores look white-hot, glows keep the star's colour
+    gl_FragColor = vec4(colour * light, min(1.0, light));
   }`;
-function dotMaterial(minSize) {
+function glowMaterial(minCore) {
   return new THREE.ShaderMaterial({
-    vertexShader: DOT_VERTEX, fragmentShader: DOT_FRAGMENT, transparent: true, depthWrite: false, depthTest: false,
-    uniforms: { uMagLimit: { value: 5 }, uPx: { value: renderer.getPixelRatio() }, uScale: { value: 1 }, uMinSize: { value: minSize } },
+    vertexShader: GLOW_VERTEX, fragmentShader: GLOW_FRAGMENT, transparent: true, depthWrite: false, depthTest: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uMagLimit: { value: 5 }, uMaxDist: { value: 0 }, uPx: { value: renderer.getPixelRatio() }, uScale: { value: 1 }, uMinCore: { value: minCore } },
   });
 }
 
 function buildCatalogObjects() {
   const S = cat.stars, N = S.v.length;
   // Stars
-  const pos = new Float32Array(N * 3), mag = new Float32Array(N), tint = new Float32Array(N * 3);
+  const pos = new Float32Array(N * 3), mag = new Float32Array(N), tint = new Float32Array(N * 3), dist = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const v = raDecToVector(S.ra[i], S.dec[i]);
     pos[3*i] = v[0] * R; pos[3*i+1] = v[1] * R; pos[3*i+2] = v[2] * R; mag[i] = S.v[i];
+    dist[i] = distanceLy(S.plx[i]) ?? -1;
     const c = tintRGB(S.bv[i]); tint[3*i] = c[0] / 255; tint[3*i+1] = c[1] / 255; tint[3*i+2] = c[2] / 255;
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   g.setAttribute("mag", new THREE.BufferAttribute(mag, 1));
   g.setAttribute("tint", new THREE.BufferAttribute(tint, 3));
-  starMat = dotMaterial(0);
-  stars = new THREE.Points(g, starMat); stars.frustumCulled = false; stars.renderOrder = 2;
+  g.setAttribute("dist", new THREE.BufferAttribute(dist, 1));
+  starMat = glowMaterial(0);
+  stars = new THREE.Points(g, starMat); stars.frustumCulled = false; stars.renderOrder = 3;
   skyGroup.add(stars);
 
-  // Constellation lines
-  const seg = [];
+  // Constellation lines, stopping a little short of each star (as on printed star charts)
+  const GAP = 0.9 * DEG, seg = [];
   for (const c of cat.constellations) for (const line of c.lines) for (let k = 0; k + 1 < line.length; k++) {
-    const a = raDecToVector(...line[k]), b = raDecToVector(...line[k + 1]);
-    seg.push(a[0] * R, a[1] * R, a[2] * R, b[0] * R, b[1] * R, b[2] * R);
+    const a = new THREE.Vector3(...raDecToVector(...line[k])), b = new THREE.Vector3(...raDecToVector(...line[k + 1]));
+    const angle = a.angleTo(b);
+    if (angle < 2.5 * GAP) continue;                               // too short to draw with gaps
+    const p = a.clone().lerp(b, GAP / angle).normalize().multiplyScalar(R), q = a.clone().lerp(b, 1 - GAP / angle).normalize().multiplyScalar(R);
+    seg.push(p.x, p.y, p.z, q.x, q.y, q.z);
   }
-  const lg = new THREE.BufferGeometry(); lg.setAttribute("position", new THREE.Float32BufferAttribute(seg, 3));
-  constLines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x6f8fc9, transparent: true, opacity: 0.45, depthTest: false }));
-  constLines.renderOrder = 1; skyGroup.add(constLines);
+  constLines = fatLines(seg, 0x88a6e0, 1.5, 0.5, 2);
+  skyGroup.add(constLines);
 
-  // Messier objects: small rings
-  const mp = [];
-  for (const o of cat.deep) { const v = raDecToVector(o.ra, o.dec); mp.push(v[0] * R, v[1] * R, v[2] * R); }
-  const mg = new THREE.BufferGeometry(); mg.setAttribute("position", new THREE.Float32BufferAttribute(mp, 3));
-  messierPts = new THREE.Points(mg, new THREE.ShaderMaterial({
-    transparent: true, depthTest: false, uniforms: { uPx: { value: renderer.getPixelRatio() } },
-    vertexShader: `uniform float uPx; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_PointSize = 13.0 * uPx; }`,
-    fragmentShader: `void main(){ float r = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.44, r) * smoothstep(0.3, 0.37, r);
-      if (a < 0.02) discard; gl_FragColor = vec4(0.82, 0.65, 1.0, 0.85 * a); }`,
-  }));
-  messierPts.frustumCulled = false; messierPts.renderOrder = 3; skyGroup.add(messierPts);
+  // Messier objects: small soft rings
+  const mp = [], md = [];
+  for (const o of cat.deep) { const v = raDecToVector(o.ra, o.dec); mp.push(v[0] * R, v[1] * R, v[2] * R); md.push(o.dist_ly ?? -1); }
+  const mg = new THREE.BufferGeometry();
+  mg.setAttribute("position", new THREE.Float32BufferAttribute(mp, 3));
+  mg.setAttribute("dist", new THREE.Float32BufferAttribute(md, 1));
+  messierMat = new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false, uniforms: { uPx: { value: renderer.getPixelRatio() }, uMaxDist: { value: 0 } },
+    vertexShader: `attribute float dist; uniform float uPx; uniform float uMaxDist;
+      void main(){ if (uMaxDist > 0.0 && (dist < 0.0 || dist > uMaxDist)) { gl_Position = vec4(2.0); gl_PointSize = 0.0; return; }
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_PointSize = 15.0 * uPx; }`,
+    fragmentShader: `void main(){ float r = length(gl_PointCoord - 0.5);
+      float ring = smoothstep(0.5, 0.42, r) * smoothstep(0.28, 0.36, r); float fill = smoothstep(0.36, 0.0, r) * 0.18;
+      float a = ring * 0.85 + fill; if (a < 0.02) discard; gl_FragColor = vec4(0.82, 0.66, 1.0, a); }`,
+  });
+  messierPts = new THREE.Points(mg, messierMat); messierPts.frustumCulled = false; messierPts.renderOrder = 4;
+  skyGroup.add(messierPts);
 
-  // Planets (positions filled in by updateSolarSystem); the Sun and Moon are drawn bigger.
+  // Planets (positions filled in by updateSolarSystem): glowing dots in roughly their real colours
   const pg = new THREE.BufferGeometry();
   pg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(7 * 3), 3));
   pg.setAttribute("mag", new THREE.BufferAttribute(new Float32Array(7), 1));
+  pg.setAttribute("dist", new THREE.BufferAttribute(new Float32Array(7), 1));
   const pt = new Float32Array(7 * 3);
-  [[0.75, 0.75, 0.7], [1, 0.97, 0.85], [1, 0.6, 0.45], [1, 0.9, 0.75], [0.98, 0.88, 0.65], [0.7, 0.9, 1], [0.55, 0.7, 1]]
+  [[0.8, 0.78, 0.72], [1, 0.97, 0.86], [1, 0.62, 0.45], [1, 0.9, 0.76], [0.98, 0.88, 0.65], [0.7, 0.9, 1], [0.55, 0.7, 1]]
     .forEach((c, k) => pt.set(c, 3 * k));                       // Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune
   pg.setAttribute("tint", new THREE.BufferAttribute(pt, 3));
-  planetMat = dotMaterial(6);
-  planetPts = new THREE.Points(pg, planetMat); planetPts.frustumCulled = false; planetPts.renderOrder = 4;
-  const sg = new THREE.BufferGeometry();
-  sg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(2 * 3), 3));
-  sg.setAttribute("tint", new THREE.BufferAttribute(new Float32Array([1, 0.85, 0.35, 0.9, 0.9, 0.88]), 3));
-  sunMoon = new THREE.Points(sg, new THREE.ShaderMaterial({
-    transparent: true, depthTest: false, uniforms: { uPx: { value: renderer.getPixelRatio() } },
-    vertexShader: `attribute vec3 tint; uniform float uPx; varying vec3 vTint;
-      void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_PointSize = 26.0 * uPx; vTint = tint; }`,
-    fragmentShader: `varying vec3 vTint; void main(){ float r = length(gl_PointCoord - 0.5); if (r > 0.5) discard;
-      gl_FragColor = vec4(vTint, smoothstep(0.5, 0.38, r)); }`,
+  planetMat = glowMaterial(3.2);
+  planetMat.uniforms.uMagLimit.value = 99;
+  planetPts = new THREE.Points(pg, planetMat); planetPts.frustumCulled = false; planetPts.renderOrder = 5;
+
+  // The Sun: a bright disc with a wide glow. The Moon: a disc showing its real phase, lit from the Sun's side.
+  const one = () => { const gg = new THREE.BufferGeometry(); gg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3), 3)); return gg; };
+  sunSprite = new THREE.Points(one(), new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uPx: { value: renderer.getPixelRatio() }, uSize: { value: 30 } },
+    vertexShader: `uniform float uPx; uniform float uSize; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_PointSize = uSize * 4.0 * uPx; }`,
+    fragmentShader: `void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
+      float disc = smoothstep(0.27, 0.23, r); float glow = exp(-r * 6.0) * 0.9 * (1.0 - r);
+      gl_FragColor = vec4(vec3(1.0, 0.86, 0.45) * (disc + glow) + vec3(disc * 0.3), min(1.0, disc + glow)); }`,
   }));
-  sunMoon.frustumCulled = false; sunMoon.renderOrder = 4;
-  skyGroup.add(planetPts, sunMoon);
+  moonSprite = new THREE.Points(one(), new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false,
+    uniforms: { uPx: { value: renderer.getPixelRatio() }, uSize: { value: 30 }, uPhase: { value: 1 }, uLimb: { value: 0 } },
+    vertexShader: `uniform float uPx; uniform float uSize; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_PointSize = uSize * 2.0 * uPx; }`,
+    fragmentShader: `uniform float uPhase; uniform float uLimb;
+      void main(){
+        vec2 p = (gl_PointCoord - 0.5) * 4.0; p.y = -p.y;           // the disc has radius 1; the rest is glow
+        float r = length(p); if (r > 2.0) discard;
+        float c = cos(-uLimb), s = sin(-uLimb);
+        vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y);        // turn so the sunlit side is on the right (+x)
+        float edge = (1.0 - 2.0 * uPhase) * sqrt(max(0.0, 1.0 - q.y * q.y));  // the line between day and night
+        float lit = smoothstep(edge - 0.06, edge + 0.06, q.x);
+        float disc = smoothstep(1.0, 0.94, r);
+        vec3 colour = mix(vec3(0.10, 0.11, 0.13), vec3(0.95, 0.94, 0.88), lit);
+        float glow = (1.0 - disc) * exp(-(r - 1.0) * 3.0) * 0.25 * uPhase;
+        gl_FragColor = vec4(colour * disc + vec3(0.9) * glow, max(disc * (0.35 + 0.65 * lit), glow));
+      }`,
+  }));
+  for (const s of [sunSprite, moonSprite]) { s.frustumCulled = false; s.renderOrder = 5; }
+  skyGroup.add(planetPts, sunSprite, moonSprite);
   updateSolarSystem();
   setInterval(updateSolarSystem, 30000);
   setInterval(updateSkyRotation, 1000);
@@ -327,29 +412,31 @@ function updateSolarSystem() {
   if (!planetPts) return;
   solar = solarSystem(new Date(), place.lat, place.lon);
   const pos = planetPts.geometry.attributes.position.array, mag = planetPts.geometry.attributes.mag.array;
-  const sm = sunMoon.geometry.attributes.position.array;
   let k = 0;
   for (const b of solar) {
     const p = b.vec.map(x => x * R * 0.99);
-    if (b.name === "Sun") sm.set(p, 0); else if (b.name === "Moon") sm.set(p, 3);
+    if (b.name === "Sun") sunSprite.geometry.attributes.position.array.set(p);
+    else if (b.name === "Moon") { moonSprite.geometry.attributes.position.array.set(p); moonSprite.material.uniforms.uPhase.value = b.phase; }
     else { pos.set(p, 3 * k); mag[k] = Math.min(b.mag, 6); k++; }   // always show the planets, even faint Neptune
   }
-  planetPts.geometry.attributes.position.needsUpdate = true; planetPts.geometry.attributes.mag.needsUpdate = true;
-  sunMoon.geometry.attributes.position.needsUpdate = true;
+  for (const s of [planetPts, sunSprite, moonSprite]) s.geometry.attributes.position.needsUpdate = true;
+  planetPts.geometry.attributes.mag.needsUpdate = true;
 }
 
 function applyPrefs() {
   if (!stars) return;
   starMat.uniforms.uMagLimit.value = prefs.magLimit;
-  planetMat.uniforms.uMagLimit.value = 99;
+  starMat.uniforms.uMaxDist.value = prefs.maxDistLy || 0;
+  messierMat.uniforms.uMaxDist.value = prefs.maxDistLy || 0;
   constLines.visible = prefs.constellations;
   messierPts.visible = prefs.deepSky;
-  planetPts.visible = sunMoon.visible = prefs.planets;
+  planetPts.visible = sunSprite.visible = moonSprite.visible = prefs.planets;
   if (prefs.camera === false && el("sky-video").srcObject) stopCamera();
+  if (prefs.camera && mode !== "start" && !el("sky-video").srcObject) startCamera();
 }
 
 // ======================================================================================================== each frame
-const tmp = new THREE.Vector3(), lookDir = new THREE.Vector3();
+const tmp = new THREE.Vector3(), lookDir = new THREE.Vector3(), rot = new THREE.Matrix4();
 function frame() {
   if (!running) return;
   requestAnimationFrame(frame);
@@ -364,9 +451,26 @@ function frame() {
   const zoom = Math.max(0.8, Math.min(2, 60 / camera.fov));
   starMat.uniforms.uScale.value = zoom; planetMat.uniforms.uScale.value = zoom;
   camera.updateMatrixWorld();
+  sizeSunAndMoon();
   renderer.render(scene, camera);
   placeLabels();
   showPointing();
+  guideToTarget();
+}
+
+// The Sun and Moon are each about half a degree across; draw them at that size (but never too small to see),
+// and turn the Moon's lit side towards the Sun.
+function sizeSunAndMoon() {
+  const px = Math.max(16, 0.53 / camera.fov * innerHeight);
+  sunSprite.material.uniforms.uSize.value = px; moonSprite.material.uniforms.uSize.value = px;
+  const sun = solar.find(b => b.name === "Sun"), moon = solar.find(b => b.name === "Moon");
+  if (!sun || !moon) return;
+  const s = toCamera(sun.vec, new THREE.Vector3()), m = toCamera(moon.vec, new THREE.Vector3());
+  moonSprite.material.uniforms.uLimb.value = Math.atan2(s.y - m.y, s.x - m.x);
+}
+function toCamera(vec, out) {     // a catalogue-coordinate arrow, as seen from the camera (x right, y up, -z ahead)
+  rot.extractRotation(skyGroup.matrix);
+  return out.set(vec[0], vec[1], vec[2]).applyMatrix4(rot).applyMatrix4(camera.matrixWorldInverse);
 }
 
 function pause() { running = false; const v = el && el("sky-video"); if (v && v.srcObject) v.pause(); }
@@ -383,7 +487,8 @@ function showPointing() {
 const labelPool = [];
 function labelCandidates() {
   const out = [];
-  const S = cat.stars;
+  const S = cat.stars, maxD = prefs.maxDistLy || 0;
+  const close = ly => !maxD || (ly != null && ly <= maxD);
   for (const name of ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]) {
     const az = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315 }[name] * DEG;
     out.push({ text: name, cls: "cardinal", local: new THREE.Vector3(Math.sin(az) * R, Math.cos(az) * R, 0) });
@@ -391,14 +496,14 @@ function labelCandidates() {
   if (prefs.planets) for (const b of solar) out.push({ text: b.name, cls: b.name === "Sun" ? "sun" : "planet", sky: b.vec });
   // Names of bright stars (brightest first, as the data is sorted by brightness)
   for (let i = 0; i < S.v.length && S.v[i] < Math.min(2.6, prefs.magLimit); i++)
-    if (S.name[i]) out.push({ text: S.name[i], cls: "star", sky: raDecToVector(S.ra[i], S.dec[i]) });
-  if (prefs.deepSky) for (const o of cat.deep) if (o.name) out.push({ text: o.name, cls: "deep", sky: raDecToVector(o.ra, o.dec) });
+    if (S.name[i] && close(distanceLy(S.plx[i]))) out.push({ text: S.name[i], cls: "star", sky: raDecToVector(S.ra[i], S.dec[i]) });
+  if (prefs.deepSky) for (const o of cat.deep) if (o.name && close(o.dist_ly)) out.push({ text: o.name, cls: "deep", sky: raDecToVector(o.ra, o.dec) });
   if (prefs.constellations) for (const c of cat.constellations) out.push({ text: c.name.toUpperCase(), cls: "const", sky: raDecToVector(...c.label) });
   return out;
 }
 let candidates = null, candidateKey = "";
 function placeLabels() {
-  const key = [prefs.magLimit, prefs.planets, prefs.deepSky, prefs.constellations, solar.length && solar[0].vec[0]].join();
+  const key = [prefs.magLimit, prefs.maxDistLy, prefs.planets, prefs.deepSky, prefs.constellations, solar.length && solar[0].vec[0]].join();
   if (key !== candidateKey) { candidates = labelCandidates(); candidateKey = key; }
   const box = el("sky-labels"), W = innerWidth, H = innerHeight;
   const taken = [];                    // screen boxes already used, so labels never overlap
@@ -411,18 +516,74 @@ function placeLabels() {
     if (tmp.z > 1 || Math.abs(tmp.x) > 1.05 || Math.abs(tmp.y) > 1.05) continue;   // behind you or off the screen
     const x = (tmp.x * 0.5 + 0.5) * W, y = (-tmp.y * 0.5 + 0.5) * H;
     const w = c.text.length * 7.5 + 10, h = 16;                   // rough size of the label on screen
-    const bx = c.cls === "const" || c.cls === "cardinal" ? x - w / 2 : x + 9, by = c.cls === "const" || c.cls === "cardinal" ? y - h : y;
+    const centred = c.cls === "const" || c.cls === "cardinal";
+    const flip = !centred && x + 9 + w > W;                          // too close to the right edge: put it on the left
+    const bx = centred ? x - w / 2 : flip ? x - 9 - w : x + 9, by = centred ? y - h : y;
     if (taken.some(t => bx < t[2] && bx + w > t[0] && by < t[3] && by + h > t[1])) continue;   // would overlap: skip it
     taken.push([bx, by, bx + w, by + h]);
     let lab = labelPool[used];
     if (!lab) { lab = document.createElement("div"); box.appendChild(lab); labelPool.push(lab); }
     lab.hidden = false;
-    lab.className = `sky-label ${c.cls}${below ? " below" : ""}`;
+    lab.className = `sky-label ${c.cls}${below ? " below" : ""}${flip ? " flip" : ""}`;
     if (lab.textContent !== c.text) lab.textContent = c.text;
     lab.style.transform = `translate(${x}px, ${y}px)`;
     used++;
   }
   for (let k = used; k < labelPool.length; k++) labelPool[k].hidden = true;
+}
+
+// ======================================================================================================== finding a target
+// Where an object is, as a catalogue-coordinate arrow. Used by the arrow, the card and the Find tab.
+export function objectVector(o) {
+  if (o.kind === "star") return raDecToVector(cat.stars.ra[o.i], cat.stars.dec[o.i]);
+  if (o.kind === "deep") return raDecToVector(cat.deep[o.i].ra, cat.deep[o.i].dec);
+  if (o.kind === "constellation") return raDecToVector(...cat.constellations[o.i].label);
+  const b = (solar.length ? solar : solarSystem(new Date(), place.lat, place.lon)).find(s => s.name === o.name);
+  return b.vec;
+}
+// Altitude and compass direction of an object for the viewer right now.
+export function objectAltAz(o) {
+  const m = catalogToLocal(new Date(), place.lat, place.lon);
+  return altAz(tmp.set(...objectVector(o)).applyMatrix4(m));
+}
+
+function showTargetBar(t) {
+  if (!el) return;
+  el("target-bar").hidden = !t;
+  el("target-ring").hidden = el("target-arrow").hidden = true;
+  if (t) { el("target-name").textContent = `Finding ${t.label}`; closeCard(); }
+}
+const tv = new THREE.Vector3();
+function guideToTarget() {
+  const t = getTarget();
+  if (!t || mode === "start") { el("target-ring").hidden = el("target-arrow").hidden = true; return; }
+  const W = innerWidth, H = innerHeight;
+  toCamera(objectVector(t), tv);                                  // x right, y up, -z straight ahead
+  const ahead = tv.z < 0;
+  const sx = ahead ? (tv.x / -tv.z) / Math.tan(camera.fov / 2 * DEG) / camera.aspect : 0;
+  const sy = ahead ? (tv.y / -tv.z) / Math.tan(camera.fov / 2 * DEG) : 0;
+  const onScreen = ahead && Math.abs(sx) < 0.9 && Math.abs(sy) < 0.85;
+  const ring = el("target-ring"), arrow = el("target-arrow");
+  if (onScreen) {
+    ring.hidden = false; arrow.hidden = true;
+    ring.style.transform = `translate(${(sx * 0.5 + 0.5) * W}px, ${(-sy * 0.5 + 0.5) * H}px)`;
+  } else {
+    ring.hidden = true; arrow.hidden = false;
+    const angle = Math.atan2(tv.y, tv.x || 1e-6);                   // which way to turn, on the screen
+    const rx = W / 2 - 46, ry = H / 2 - 120;
+    const k = Math.min(rx / Math.abs(Math.cos(angle) || 1e-6), ry / Math.abs(Math.sin(angle) || 1e-6));
+    arrow.style.transform = `translate(${W / 2 + Math.cos(angle) * k}px, ${H / 2 - Math.sin(angle) * k}px) rotate(${-angle}rad)`;
+  }
+  // Plain-words directions: how far to turn and tilt.
+  camera.getWorldDirection(tmp);
+  const here = altAz(tmp), there = altAz(tv.set(...objectVector(t)).applyMatrix4(rot.extractRotation(skyGroup.matrix)));
+  const turn = ((there.az - here.az + 540) % 360) - 180, tilt = there.alt - here.alt;
+  const parts = [];
+  if (Math.abs(turn) >= 3 && Math.abs(there.alt) < 85) parts.push(`turn ${turn > 0 ? "right" : "left"} ${fmt(Math.abs(turn))}°`);
+  if (Math.abs(tilt) >= 3) parts.push(`tilt ${tilt > 0 ? "up" : "down"} ${fmt(Math.abs(tilt))}°`);
+  let help = parts.length ? parts.join(", ") : "it's in the circle!";
+  if (there.alt < 0) help = `below the horizon (${fmt(-there.alt)}° down): ` + help;
+  el("target-help").textContent = help.charAt(0).toUpperCase() + help.slice(1);
 }
 
 // ======================================================================================================== tapping
@@ -438,57 +599,64 @@ function tapAt(x, y) {
     const d = Math.hypot(p[0] - x, p[1] - y) - bonus;
     if (d < bestD) { bestD = d; best = obj; }
   };
-  if (prefs.planets) for (const b of solar) consider({ kind: "solar", b }, b.vec, 6);
-  if (prefs.deepSky) cat.deep.forEach((o, i) => consider({ kind: "deep", i }, raDecToVector(o.ra, o.dec), 2));
+  const maxD = prefs.maxDistLy || 0, close = ly => !maxD || (ly != null && ly <= maxD);
+  if (prefs.planets) for (const b of solar) consider({ kind: "solar", name: b.name }, b.vec, 6);
+  if (prefs.deepSky) cat.deep.forEach((o, i) => { if (close(o.dist_ly)) consider({ kind: "deep", i }, raDecToVector(o.ra, o.dec), 2); });
   const S = cat.stars;
-  for (let i = 0; i < S.v.length && S.v[i] <= prefs.magLimit; i++) consider({ kind: "star", i }, raDecToVector(S.ra[i], S.dec[i]), Math.max(0, 4 - S.v[i]));
+  for (let i = 0; i < S.v.length && S.v[i] <= prefs.magLimit; i++)
+    if (close(distanceLy(S.plx[i]))) consider({ kind: "star", i }, raDecToVector(S.ra[i], S.dec[i]), Math.max(0, 4 - S.v[i]));
   if (best) openCard(best); else closeCard();
 }
 
 // ======================================================================================================== the card
-function openCard(o) {
-  selected = o;
+export function describe(o) {
   const S = cat.stars;
-  let title, sub, facts = [], colour, vec, warn = "";
+  let title, sub, facts = [], colour, warn = "";
   const seen = m => m == null ? "" : m < 3 ? " (easy to see, even in a city)" : m < 6 ? " (visible to the eye in a dark sky)" : m < 9.5 ? " (binoculars needed)" : " (telescope needed)";
   if (o.kind === "star") {
-    const i = o.i, ly = distanceLy(S.plx[i]);
+    const i = o.i;
     title = starName(S, i); sub = S.name[i] ? `Star · ${prettyId(S.id[i])}` : "Star";
-    colour = `rgb(${tintRGB(S.bv[i]).join(",")})`; vec = raDecToVector(S.ra[i], S.dec[i]);
-    facts.push(["Brightness", `magnitude ${fmt(S.v[i], 1)}${seen(S.v[i])}`], ["Distance", fmtLy(ly)]);
+    colour = `rgb(${tintRGB(S.bv[i]).join(",")})`;
+    facts.push(["Brightness", `magnitude ${fmt(S.v[i], 1)}${seen(S.v[i])}`], ["Distance", fmtLy(distanceLy(S.plx[i]))]);
   } else if (o.kind === "deep") {
     const d = cat.deep[o.i];
-    title = d.name ? `${d.name} (M ${d.m})` : `M ${d.m}`; sub = d.kind; colour = "#d0a6ff"; vec = raDecToVector(d.ra, d.dec);
+    title = d.name ? `${d.name} (M ${d.m})` : `M ${d.m}`; sub = d.kind; colour = "#d0a6ff";
     if (d.mag != null) facts.push(["Brightness", `magnitude ${fmt(d.mag, 1)}${seen(d.mag)}`]);
     facts.push(["Distance", fmtLy(d.dist_ly)]);
     if (d.size_arcmin) facts.push(["Size on the sky", `${fmt(d.size_arcmin)}′ (the full Moon is about 30′)`]);
+  } else if (o.kind === "constellation") {
+    const c = cat.constellations[o.i];
+    title = c.name; sub = "Constellation"; colour = "#88a6e0";
   } else {
-    const b = o.b;
+    const b = (solar.length ? solar : solarSystem(new Date(), place.lat, place.lon)).find(s => s.name === o.name);
     title = b.name; sub = b.name === "Sun" ? "Our star" : b.name === "Moon" ? "Earth's moon" : "Planet";
-    colour = b.name === "Sun" ? "#ffd35a" : "#f2f2e8"; vec = b.vec;
+    colour = b.name === "Sun" ? "#ffd35a" : "#f2f2e8";
     facts.push(["Brightness", `magnitude ${fmt(b.mag, 1)}${b.name === "Sun" ? "" : seen(b.mag)}`]);
+    if (b.name === "Moon") facts.push(["Phase", `${fmt(b.phase * 100)}% lit`]);
     const km = b.distAU * 149597870.7;
     facts.push(["Distance", b.name === "Moon" ? `${fmt(km)} km` : `${fmt(b.distAU, 2)} AU (${fmt(km / 1e6)} million km)`]);
     if (b.name === "Sun") warn = "Never look at the Sun directly or through binoculars: it can blind you.";
   }
   // Where it is right now
-  tmp.set(vec[0], vec[1], vec[2]).applyMatrix4(new THREE.Matrix4().extractRotation(skyGroup.matrix));
-  const { alt, az } = altAz(tmp);
+  const { alt, az } = objectAltAz(o);
   let where = alt >= 0 ? `${fmt(alt)}° above the horizon, towards the ${compassWord(az)}` : `Below the horizon (${fmt(-alt)}° down, towards the ${compassWord(az)})`;
   if (alt < 0 && o.kind === "solar") {
-    const r = nextRise(o.b.name, new Date(), place.lat, place.lon);
+    const r = nextRise(o.name, new Date(), place.lat, place.lon);
     if (r) where += `. Rises ${r.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}`;
   }
   facts.push(["Right now", where]);
-
-  el("card-dot").style.background = el("card-dot").style.color = colour;
-  el("card-title").textContent = title; el("card-sub").textContent = sub;
+  return { title, sub, facts, colour, warn, alt, az };
+}
+function openCard(o) {
+  const info = describe(o);
+  el("card-dot").style.background = el("card-dot").style.color = info.colour;
+  el("card-title").textContent = info.title; el("card-sub").textContent = info.sub;
   const dl = el("card-facts"); dl.replaceChildren();
-  for (const [k, v] of facts) { const dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; dl.append(dt, dd); }
-  el("card-warn").hidden = !warn; el("card-warn").textContent = warn;
+  for (const [k, v] of info.facts) { const dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; dl.append(dt, dd); }
+  el("card-warn").hidden = !info.warn; el("card-warn").textContent = info.warn;
   el("sky-card").hidden = false;
 }
-function closeCard() { selected = null; el("sky-card").hidden = true; }
+function closeCard() { if (el) el("sky-card").hidden = true; }
 
 // ======================================================================================================== messages
 let statusTimer = null;
@@ -501,7 +669,7 @@ function status(text, kind = "ok", ms = 0) {
 // For automated testing on a computer (no sensors): look in a given direction, or read where an object is.
 window.skyDebug = {
   look(az, alt) { mode = "drag"; el("sky-start").hidden = true; drag.az = az; drag.alt = alt; },
-  where(name) { const b = solar.find(s => s.name === name); if (!b) return null; tmp.set(...b.vec).applyMatrix4(new THREE.Matrix4().extractRotation(skyGroup.matrix)); return altAz(tmp); },
-  whereStar(name) { const i = cat.stars.name.indexOf(name); if (i < 0) return null; tmp.set(...raDecToVector(cat.stars.ra[i], cat.stars.dec[i])).applyMatrix4(new THREE.Matrix4().extractRotation(skyGroup.matrix)); return altAz(tmp); },
+  where(name) { return objectAltAz({ kind: "solar", name }); },
+  whereStar(name) { const i = cat.stars.name.indexOf(name); return i < 0 ? null : objectAltAz({ kind: "star", i }); },
   place, get declination() { return declination; }, get mode() { return mode; }, get sensorReadings() { return lastSensorTime; },
 };
