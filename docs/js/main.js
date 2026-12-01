@@ -2,13 +2,14 @@
 // The tab in the address (#sky, #find, #learn, #settings) decides which one is showing,
 // so the phone's back button and bookmarks work.
 import { showLearn } from "./learn.js";
+import { showSky } from "./sky.js";
 
 const TABS = ["sky", "find", "learn", "settings"];
 const started = new Set();
-const starters = { learn: showLearn };   // sky, find and settings arrive in steps 3 and 4
+const starters = { sky: showSky, learn: showLearn };   // find and settings arrive in step 4
 
 function openTab() {
-  const name = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "learn";
+  const name = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "sky";
   for (const t of TABS) {
     document.getElementById(`tab-${t}`).hidden = t !== name;
     const link = document.querySelector(`.tabbar [data-tab="${t}"]`);

@@ -104,3 +104,57 @@ main { height: 100%; }
 .credits { font-size: 13px; color: var(--ink-soft); }
 .credits ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .loading { color: var(--ink-soft); }
+
+/* ---------- Sky tab ---------- */
+#tab-sky { padding-bottom: 0; overflow: hidden; }
+.sky { position: fixed; inset: 0; background: #05070d; overflow: hidden; }
+.sky video, .sky canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sky video { object-fit: cover; }
+.sky canvas { touch-action: none; }
+.sky canvas.draggable { cursor: grab; }
+.sky-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.sky-label {
+  position: absolute; left: 0; top: 0; white-space: nowrap; font: 500 12px/1 var(--font-body); color: #dfe6f3;
+  margin: 8px 0 0 9px; text-shadow: 0 0 3px #000, 0 0 6px #000;
+}
+.sky-label.planet { color: #ffe9b0; font-weight: 600; font-size: 13px; }
+.sky-label.sun { color: #ffd35a; font-weight: 700; font-size: 14px; }
+.sky-label.deep { color: #d8b8ff; font-size: 11px; }
+.sky-label.const { color: rgba(150, 175, 225, 0.75); font: 600 10.5px/1 var(--font-body); letter-spacing: .12em; margin: 0; translate: -50% -50%; }
+.sky-label.cardinal { color: #7fe0b0; font: 700 15px/1 var(--font-display); margin: 0; translate: -50% -130%; }
+.sky-label.below { opacity: 0.55; }
+.reticle { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 1.5px solid rgba(127, 212, 255, 0.55); border-radius: 50%; pointer-events: none; }
+.sky-status {
+  position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: 50%; translate: -50% 0; max-width: calc(100% - 32px);
+  background: rgba(15, 22, 38, 0.92); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; font-size: 13px; text-align: center;
+}
+.sky-status.warn { border-color: #8a6a2a; }
+.sky-pointing {
+  position: absolute; left: 50%; translate: -50% 0; bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom, 0px));
+  background: rgba(7, 11, 20, 0.7); border-radius: 999px; padding: 6px 12px; font-size: 12.5px; color: var(--ink-soft); white-space: nowrap;
+}
+.sky-card {
+  position: absolute; left: 12px; right: 12px; bottom: calc(var(--tabbar-h) + 52px + env(safe-area-inset-bottom, 0px));
+  max-width: 420px; margin: 0 auto; background: rgba(15, 22, 38, 0.96); border: 1px solid var(--line); border-radius: 16px;
+  padding: 14px 16px; display: grid; gap: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, .5);
+}
+.sky-card header { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; }
+.sky-card .dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 5px; box-shadow: 0 0 10px currentColor; }
+.sky-card h2 { font: 600 19px/1.2 var(--font-display); margin: 0; overflow-wrap: anywhere; }
+.sky-card .sub { color: var(--ink-soft); font-size: 13px; }
+.sky-card .close { background: transparent; border: 1px solid var(--line); color: var(--ink); border-radius: 999px; width: 32px; height: 32px; font-size: 18px; }
+.sky-card dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; }
+.sky-card dt { color: var(--ink-soft); }
+.sky-card dd { margin: 0; }
+.sky-card .warn { margin: 0; font-size: 13px; color: #ffcf7a; }
+.sky-start {
+  position: absolute; inset: 0; display: grid; place-items: center; background: rgba(5, 7, 13, 0.94);
+  padding: 24px max(20px, env(safe-area-inset-left, 0px)) calc(var(--tabbar-h) + 24px);
+}
+.start-box { max-width: 380px; display: grid; gap: 12px; text-align: center; }
+.start-box h1 { font: 600 27px/1.15 var(--font-display); margin: 0; text-wrap: balance; }
+.start-box p { margin: 0; color: var(--ink-soft); }
+.start-box .safety { color: #ffcf7a; }
+.start-box .small { font-size: 12.5px; }
+button.primary { font: 600 17px/1 var(--font-body); background: var(--accent); color: #04121c; border: 0; border-radius: 999px; padding: 15px 20px; cursor: pointer; }
+button.link { font: 500 14px/1 var(--font-body); background: none; border: 0; color: var(--accent); padding: 8px; cursor: pointer; }
